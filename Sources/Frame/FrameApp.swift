@@ -3,11 +3,13 @@ import SwiftUI
 @main
 struct FrameApp: App {
     @StateObject private var library = LibraryModel()
+    @StateObject private var updater = UpdateChecker()
 
     var body: some Scene {
         WindowGroup("Frame") {
             ContentView()
                 .environmentObject(library)
+                .environmentObject(updater)
                 .frame(minWidth: 980, minHeight: 600)
         }
         .windowStyle(.titleBar)

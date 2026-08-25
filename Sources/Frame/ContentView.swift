@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var library: LibraryModel
+    @EnvironmentObject var updater: UpdateChecker
 
     var body: some View {
         NavigationSplitView {
@@ -16,7 +17,9 @@ struct ContentView: View {
         }
         .navigationTitle("Frame")
         .toolbar { Toolbar() }
+        .safeAreaInset(edge: .top) { UpdateBanner(updater: updater) }
         .safeAreaInset(edge: .bottom) { StatusBar() }
+        .task { updater.checkOnLaunch() }
     }
 }
 

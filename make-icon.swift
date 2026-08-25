@@ -232,6 +232,6 @@ ctx.restoreGState()
 let img = ctx.makeImage()!
 let rep = NSBitmapImageRep(cgImage: img)
 let png = rep.representation(using: .png, properties: [:])!
-let out = URL(fileURLWithPath: NSHomeDirectory() + "/TagEditor/AppIcon.png")
+let out = URL(fileURLWithPath: NSHomeDirectory() + "/Frame/AppIcon.png")
 try! png.write(to: out)
 print("✓ \(out.path)")

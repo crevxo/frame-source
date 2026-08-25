@@ -3,8 +3,8 @@
 An audio tag editor for macOS. Open a folder of music, fix the titles, artists
 and artwork, save.
 
-Formerly called "Tag Editor" — the folder is still named `TagEditor`, but the
-app, the bundle and the source are all Frame now.
+Formerly called "Tag Editor". The old name is gone everywhere now — folder,
+app, bundle and source.
 
 ## Using it
 

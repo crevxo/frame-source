@@ -3,7 +3,7 @@
 An audio tag editor for macOS. Open a folder of music, fix the titles, artists
 and artwork, save.
 
-Formerly called "Tag Editor". The old name is gone everywhere now — folder,
+Formerly called "Tag Editor". The old name is gone everywhere now -- folder,
 app, bundle and source.
 
 ## Using it
@@ -14,7 +14,7 @@ picks individual tracks. The list sits on the left, the editor on the right.
 Editable fields: title, artist, album artist, album, year, genre, track number
 and total, disc number and total, composer, comment, and cover artwork.
 
-Select several files at once and the editor shows `— multiple values —` for
+Select several files at once and the editor shows `-- multiple values --` for
 anything that differs between them. Type over it and every selected file gets
 the new value; leave it alone and each keeps its own. That is the fast way to
 set an album or artist across a whole folder.

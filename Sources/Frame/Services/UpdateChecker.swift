@@ -12,9 +12,10 @@ final class UpdateChecker: ObservableObject {
     @Published var availableUpdate: ReleaseUpdate?
     @Published var isInstalling = false
     @Published var installError: String?
+    var canInstall: (() -> Bool)?
 
-    private static let repoOwner = "crevxo"
-    private static let repoName = "frame"
+    nonisolated private static let repoOwner = "crevxo"
+    nonisolated private static let repoName = "frame"
 
     private var hasChecked = false
 
@@ -23,9 +24,9 @@ final class UpdateChecker: ObservableObject {
     func checkOnLaunch() {
         guard !hasChecked else { return }
         hasChecked = true
-        Task.detached(priority: .background) { [weak self] in
+        Task(priority: .background) { [weak self] in
             guard let update = await Self.fetchLatestIfNewer() else { return }
-            await MainActor.run { self?.availableUpdate = update }
+            self?.availableUpdate = update
         }
     }
 
@@ -35,18 +36,17 @@ final class UpdateChecker: ObservableObject {
 
     func performUpdate() {
         guard let update = availableUpdate, !isInstalling else { return }
+        guard canInstall?() != false else { return }
         isInstalling = true
         installError = nil
-        Task.detached(priority: .userInitiated) { [weak self] in
+        Task(priority: .userInitiated) { [weak self] in
             do {
                 try await Self.install(update)
                 // On success the helper script relaunches the app and this
                 // process quits, so nothing runs past install() succeeding.
             } catch {
-                await MainActor.run {
-                    self?.isInstalling = false
-                    self?.installError = "Update failed — try again later."
-                }
+                self?.isInstalling = false
+                self?.installError = "Update failed — try again later."
             }
         }
     }
@@ -64,7 +64,7 @@ final class UpdateChecker: ObservableObject {
 
     /// Fails silently on anything — no internet, GitHub down, rate-limited, no
     /// releases yet. This is a nice-to-have and must never block app launch.
-    private static func fetchLatestIfNewer() async -> ReleaseUpdate? {
+    nonisolated private static func fetchLatestIfNewer() async -> ReleaseUpdate? {
         guard let url = URL(string: "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases/latest") else { return nil }
         var request = URLRequest(url: url)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -73,7 +73,7 @@ final class UpdateChecker: ObservableObject {
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               let http = response as? HTTPURLResponse, http.statusCode == 200,
               let release = try? JSONDecoder().decode(GitHubRelease.self, from: data),
-              let asset = release.assets.first(where: { $0.name.lowercased().hasSuffix(".zip") }),
+              let asset = release.assets.first(where: { $0.name.caseInsensitiveCompare("Frame.zip") == .orderedSame }),
               let downloadURL = URL(string: asset.browser_download_url)
         else { return nil }
 
@@ -84,7 +84,7 @@ final class UpdateChecker: ObservableObject {
     }
 
     /// Compares "vX.Y" style tags against a plain "X.Y" CFBundleShortVersionString.
-    private static func isNewer(_ remote: String, than local: String) -> Bool {
+    nonisolated static func isNewer(_ remote: String, than local: String) -> Bool {
         func components(_ s: String) -> [Int] {
             let stripped = s.first?.isLetter == true ? String(s.dropFirst()) : s
             return stripped.split(separator: ".").map { Int($0) ?? 0 }
@@ -104,13 +104,17 @@ final class UpdateChecker: ObservableObject {
         case badResponse, unzipFailed, malformedBundle
     }
 
-    private static func install(_ update: ReleaseUpdate) async throws {
+    nonisolated private static func install(_ update: ReleaseUpdate) async throws {
         let (downloaded, response) = try await URLSession.shared.download(from: update.downloadURL)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw InstallError.badResponse
         }
 
         let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("FrameUpdate-\(UUID().uuidString)")
+        var handedOff = false
+        defer {
+            if !handedOff { try? FileManager.default.removeItem(at: workDir) }
+        }
         let extractDir = workDir.appendingPathComponent("extracted")
         try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
         let zipPath = workDir.appendingPathComponent("update.zip")
@@ -123,7 +127,7 @@ final class UpdateChecker: ObservableObject {
         unzip.waitUntilExit()
         guard unzip.terminationStatus == 0 else { throw InstallError.unzipFailed }
 
-        guard let newApp = findAppBundle(in: extractDir), isWellFormed(newApp) else {
+        guard let newApp = findAppBundle(in: extractDir), isWellFormed(newApp, expectedVersion: update.version) else {
             throw InstallError.malformedBundle
         }
 
@@ -142,6 +146,7 @@ final class UpdateChecker: ObservableObject {
             workDir.path,
         ]
         try helper.run()
+        handedOff = true
 
         await MainActor.run {
             NSApplication.shared.terminate(nil)
@@ -149,7 +154,7 @@ final class UpdateChecker: ObservableObject {
     }
 
     /// The zip may contain the .app directly or wrapped in one folder — check both.
-    private static func findAppBundle(in dir: URL) -> URL? {
+    nonisolated private static func findAppBundle(in dir: URL) -> URL? {
         let fm = FileManager.default
         guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return nil }
         if let direct = items.first(where: { $0.pathExtension == "app" }) { return direct }
@@ -164,16 +169,26 @@ final class UpdateChecker: ObservableObject {
         return nil
     }
 
-    private static func isWellFormed(_ appURL: URL) -> Bool {
+    nonisolated static func isWellFormed(_ appURL: URL, expectedVersion: String) -> Bool {
         let infoPlist = appURL.appendingPathComponent("Contents/Info.plist")
         guard let data = try? Data(contentsOf: infoPlist),
               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let executable = plist["CFBundleExecutable"] as? String else { return false }
+              let executable = plist["CFBundleExecutable"] as? String,
+              let identifier = plist["CFBundleIdentifier"] as? String,
+              let version = plist["CFBundleShortVersionString"] as? String,
+              plist["CFBundlePackageType"] as? String == "APPL",
+              identifier == Bundle.main.bundleIdentifier,
+              normalizedVersion(version) == normalizedVersion(expectedVersion)
+        else { return false }
         let exePath = appURL.appendingPathComponent("Contents/MacOS/\(executable)").path
         return FileManager.default.isExecutableFile(atPath: exePath)
     }
 
-    private static let swapScript = """
+    nonisolated private static func normalizedVersion(_ version: String) -> String {
+        version.first?.isLetter == true ? String(version.dropFirst()) : version
+    }
+
+    nonisolated private static let swapScript = """
     #!/bin/bash
     set -e
     NEW_APP="$1"
@@ -185,8 +200,21 @@ final class UpdateChecker: ObservableObject {
         sleep 0.2
     done
 
-    rm -rf "$TARGET_APP"
-    cp -R "$NEW_APP" "$TARGET_APP"
+    STAGED_APP="${TARGET_APP}.new.$$"
+    BACKUP_APP="${TARGET_APP}.old.$$"
+
+    # Build the replacement beside the installed app first. If this copy fails,
+    # the currently installed app is still untouched.
+    rm -rf "$STAGED_APP" "$BACKUP_APP"
+    cp -R "$NEW_APP" "$STAGED_APP"
+
+    mv "$TARGET_APP" "$BACKUP_APP"
+    if mv "$STAGED_APP" "$TARGET_APP"; then
+        rm -rf "$BACKUP_APP"
+    else
+        mv "$BACKUP_APP" "$TARGET_APP"
+        exit 1
+    fi
     xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
     open "$TARGET_APP"
 

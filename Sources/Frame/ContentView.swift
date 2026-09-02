@@ -14,6 +14,7 @@ struct ContentView: View {
         } detail: {
             EditorView()
                 .navigationSplitViewColumnWidth(min: 380, ideal: 480)
+                .disabled(library.isSaving)
         }
         .navigationTitle("Frame")
         .toolbar { Toolbar() }
@@ -37,12 +38,12 @@ private struct Toolbar: ToolbarContent {
             Button { library.revertSelected() } label: {
                 Label("Revert", systemImage: "arrow.uturn.backward")
             }
-            .disabled(library.selectedFiles.allSatisfy { !$0.isDirty })
+            .disabled(library.isSaving || library.selectedFiles.allSatisfy { !$0.isDirty })
             Button { library.saveSelected() } label: {
                 Label("Save", systemImage: "tray.and.arrow.down")
             }
             .keyboardShortcut("s", modifiers: [.command])
-            .disabled(!library.hasUnsavedChanges)
+            .disabled(library.isSaving || !library.hasUnsavedChanges)
         }
     }
 }

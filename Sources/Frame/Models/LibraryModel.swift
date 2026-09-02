@@ -5,11 +5,31 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class LibraryModel: ObservableObject {
+    private struct LoadedFile: Sendable {
+        let url: URL
+        let tags: TagSet
+    }
+
+    private struct SaveItem: Sendable {
+        let id: AudioFile.ID
+        let url: URL
+        let filename: String
+        let tags: TagSet
+    }
+
+    private struct SaveResult: Sendable {
+        let item: SaveItem
+        let errorDescription: String?
+    }
+
     @Published var files: [AudioFile] = []
     @Published var rootFolder: URL? = nil
     @Published var selection: Set<AudioFile.ID> = []
     @Published var statusMessage: String = "Open a folder or files to begin."
     @Published var isWorking: Bool = false
+    @Published private(set) var isSaving: Bool = false
+
+    private var loadGeneration = UUID()
 
     var selectedFiles: [AudioFile] {
         files.filter { selection.contains($0.id) }
@@ -22,6 +42,7 @@ final class LibraryModel: ObservableObject {
     // MARK: - File pickers
 
     func pickFolder() {
+        guard confirmCanReplaceLibrary() else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -33,6 +54,7 @@ final class LibraryModel: ObservableObject {
     }
 
     func pickFiles() {
+        guard confirmCanReplaceLibrary() else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -45,46 +67,51 @@ final class LibraryModel: ObservableObject {
     }
 
     func loadFolder(_ url: URL) {
+        let generation = UUID()
+        loadGeneration = generation
         rootFolder = url
         isWorking = true
         statusMessage = "Scanning \(url.lastPathComponent)…"
         Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            var found: [URL] = []
-            if let it = fm.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
-                for case let f as URL in it {
-                    if MetadataReader.supportedExtensions.contains(f.pathExtension.lowercased()) {
-                        found.append(f)
-                    }
-                }
-            }
+            let found = Self.scanFolder(url)
             await MainActor.run {
-                self.loadURLs(found)
+                guard self.loadGeneration == generation else { return }
+                self.loadURLs(found, generation: generation)
             }
         }
     }
 
     func loadURLs(_ urls: [URL]) {
+        let generation = UUID()
+        loadGeneration = generation
+        rootFolder = nil
+        loadURLs(urls, generation: generation)
+    }
+
+    private func loadURLs(_ urls: [URL], generation: UUID) {
         let supported = urls.filter { MetadataReader.supportedExtensions.contains($0.pathExtension.lowercased()) }
         isWorking = true
         statusMessage = "Reading \(supported.count) file\(supported.count == 1 ? "" : "s")…"
         Task.detached(priority: .userInitiated) {
             // Read metadata concurrently — each file is an independent I/O op, so this
             // scales with core count instead of reading thousands of files one at a time.
-            let loaded = await withTaskGroup(of: AudioFile.self) { group in
+            let loaded = await withTaskGroup(of: LoadedFile.self) { group in
                 for url in supported {
                     group.addTask {
-                        let t = MetadataReader.read(url: url)
-                        return AudioFile(url: url, tags: t)
+                        let tags = await MetadataReader.read(url: url)
+                        return LoadedFile(url: url, tags: tags)
                     }
                 }
-                var results: [AudioFile] = []
+                var results: [LoadedFile] = []
                 results.reserveCapacity(supported.count)
                 for await file in group { results.append(file) }
                 return results
             }
             await MainActor.run {
-                self.files = loaded.sorted { $0.filename.localizedStandardCompare($1.filename) == .orderedAscending }
+                guard self.loadGeneration == generation else { return }
+                self.files = loaded
+                    .map { AudioFile(url: $0.url, tags: $0.tags) }
+                    .sorted { $0.filename.localizedStandardCompare($1.filename) == .orderedAscending }
                 self.selection = []
                 self.isWorking = false
                 self.statusMessage = "Loaded \(self.files.count) file\(self.files.count == 1 ? "" : "s")."
@@ -139,41 +166,50 @@ final class LibraryModel: ObservableObject {
     // MARK: - Save
 
     func saveSelected() {
+        guard !isSaving else { return }
         let dirty = files.filter { $0.isDirty }
         guard !dirty.isEmpty else { return }
         isWorking = true
+        isSaving = true
         statusMessage = "Saving \(dirty.count) file\(dirty.count == 1 ? "" : "s")…"
-        let snapshot: [(AudioFile, TagSet)] = dirty.map { ($0, $0.tags) }
+        let snapshot = dirty.map { SaveItem(id: $0.id, url: $0.url, filename: $0.filename, tags: $0.tags) }
         Task.detached(priority: .userInitiated) {
             var ok = 0
             var errors: [String] = []
 
-            await withTaskGroup(of: (String, Error?).self) { group in
-                for (file, tags) in snapshot {
+            let results = await withTaskGroup(of: SaveResult.self) { group in
+                for item in snapshot {
                     group.addTask {
                         do {
-                            try MetadataWriter.write(tags, to: file.url)
-                            return (file.filename, nil)
+                            try MetadataWriter.write(item.tags, to: item.url)
+                            return SaveResult(item: item, errorDescription: nil)
                         } catch {
-                            return (file.filename, error)
+                            return SaveResult(item: item, errorDescription: error.localizedDescription)
                         }
                     }
                 }
-                for await (name, error) in group {
-                    if let error {
-                        errors.append("\(name): \(error)")
+                var results: [SaveResult] = []
+                results.reserveCapacity(snapshot.count)
+                for await result in group {
+                    results.append(result)
+                    if let error = result.errorDescription {
+                        errors.append("\(result.item.filename): \(error)")
                     } else {
                         ok += 1
                     }
                 }
+                return results
             }
             let finalOK = ok
             let finalErrors = errors
             await MainActor.run {
-                for (file, _) in snapshot {
-                    file.markClean()
+                for result in results where result.errorDescription == nil {
+                    guard let file = self.files.first(where: { $0.id == result.item.id }) else { continue }
+                    file.original = result.item.tags
+                    file.recomputeDirty()
                 }
                 self.isWorking = false
+                self.isSaving = false
                 if finalErrors.isEmpty {
                     self.statusMessage = "Saved \(finalOK) file\(finalOK == 1 ? "" : "s")."
                 } else {
@@ -182,6 +218,52 @@ final class LibraryModel: ObservableObject {
                 self.objectWillChange.send()
             }
         }
+    }
+
+    nonisolated private static func scanFolder(_ url: URL) -> [URL] {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+
+        var found: [URL] = []
+        while let file = enumerator.nextObject() as? URL {
+            if MetadataReader.supportedExtensions.contains(file.pathExtension.lowercased()) {
+                found.append(file)
+            }
+        }
+        return found
+    }
+
+    func confirmDiscardChangesIfNeeded() -> Bool {
+        guard hasUnsavedChanges else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Discard unsaved changes?"
+        alert.informativeText = "Your tag edits have not been saved."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Discard Changes")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    func confirmCanTerminate() -> Bool {
+        guard !isSaving else {
+            let alert = NSAlert()
+            alert.messageText = "Please wait for saving to finish"
+            alert.informativeText = "Quitting now could leave an audio file incomplete."
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            return false
+        }
+        return confirmDiscardChangesIfNeeded()
+    }
+
+    private func confirmCanReplaceLibrary() -> Bool {
+        guard !isSaving else { return false }
+        return confirmDiscardChangesIfNeeded()
     }
 
     func revertSelected() {

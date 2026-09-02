@@ -1,7 +1,17 @@
 import SwiftUI
+import AppKit
+
+final class FrameAppDelegate: NSObject, NSApplicationDelegate {
+    var shouldTerminate: (() -> Bool)?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        shouldTerminate?() == false ? .terminateCancel : .terminateNow
+    }
+}
 
 @main
 struct FrameApp: App {
+    @NSApplicationDelegateAdaptor(FrameAppDelegate.self) private var appDelegate
     @StateObject private var library = LibraryModel()
     @StateObject private var updater = UpdateChecker()
 
@@ -11,6 +21,12 @@ struct FrameApp: App {
                 .environmentObject(library)
                 .environmentObject(updater)
                 .frame(minWidth: 980, minHeight: 600)
+                .onAppear {
+                    updater.canInstall = { library.confirmCanTerminate() }
+                    appDelegate.shouldTerminate = {
+                        updater.isInstalling || library.confirmCanTerminate()
+                    }
+                }
         }
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unified(showsTitle: true))
@@ -26,9 +42,9 @@ struct FrameApp: App {
             CommandGroup(after: .saveItem) {
                 Button("Save Tags") { library.saveSelected() }
                     .keyboardShortcut("s", modifiers: [.command])
-                    .disabled(!library.hasUnsavedChanges)
+                    .disabled(library.isSaving || !library.hasUnsavedChanges)
                 Button("Revert Selected") { library.revertSelected() }
-                    .disabled(library.selectedFiles.allSatisfy { !$0.isDirty })
+                    .disabled(library.isSaving || library.selectedFiles.allSatisfy { !$0.isDirty })
                 Divider()
                 Button("Reveal in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting(library.selectedFiles.map(\.url))
@@ -56,25 +72,25 @@ struct FrameApp: App {
             CommandMenu("Tags") {
                 Button("Save Tags") { library.saveSelected() }
                     .keyboardShortcut("s", modifiers: [.command])
-                    .disabled(!library.hasUnsavedChanges)
+                    .disabled(library.isSaving || !library.hasUnsavedChanges)
                 Button("Revert Selected") { library.revertSelected() }
-                    .disabled(library.selectedFiles.allSatisfy { !$0.isDirty })
+                    .disabled(library.isSaving || library.selectedFiles.allSatisfy { !$0.isDirty })
                 Divider()
                 Button("Set Artwork…") {
                     library.pickArtwork(for: library.selection)
                 }
-                .disabled(library.selection.isEmpty)
+                .disabled(library.isSaving || library.selection.isEmpty)
                 Button("Remove Artwork") {
                     library.setArtwork(nil, for: library.selection)
                 }
-                .disabled(library.selection.isEmpty)
+                .disabled(library.isSaving || library.selection.isEmpty)
                 Divider()
                 Button("Clear All Tags in Selection") {
                     library.apply({
                         $0 = TagSet()
                     }, to: library.selection)
                 }
-                .disabled(library.selection.isEmpty)
+                .disabled(library.isSaving || library.selection.isEmpty)
             }
         }
     }

@@ -17,6 +17,10 @@ let package = Package(
                 .product(name: "ID3TagEditor", package: "ID3TagEditor")
             ],
             path: "Sources/Frame"
+        ),
+        .testTarget(
+            name: "FrameTests",
+            dependencies: ["Frame"]
         )
     ]
 )

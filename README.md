@@ -3,8 +3,7 @@
 An audio tag editor for macOS. Open a folder of music, fix the titles, artists
 and artwork, save.
 
-Formerly called "Tag Editor". The old name is gone everywhere now -- folder,
-app, bundle and source.
+Formerly called "Tag Editor".
 
 ## Using it
 
@@ -16,8 +15,7 @@ and total, disc number and total, composer, comment, and cover artwork.
 
 Select several files at once and the editor shows `-- multiple values --` for
 anything that differs between them. Type over it and every selected file gets
-the new value; leave it alone and each keeps its own. That is the fast way to
-set an album or artist across a whole folder.
+the new value; leave it alone and each keeps its own.
 
 ⌘S saves. Unsaved files are marked, and **Revert Selected** throws away
 changes on the ones you picked.
@@ -31,7 +29,7 @@ those formats need it installed:
 
     brew install ffmpeg
 
-Frame says so plainly if it's missing rather than failing quietly. Embedded
+Frame tells you if it's missing. Embedded
 cover art works for m4a, m4b, mp4, flac and ogg; wav and aiff have no reliable
 place to put one, so artwork there is ignored.
 
